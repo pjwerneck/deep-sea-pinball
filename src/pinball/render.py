@@ -15,6 +15,7 @@ from pinball.parts import (
     FLOODLIGHTS,
     BallArt,
     ChestArt,
+    Fixture,
     FlipperArt,
     HarpoonArt,
     Line,
@@ -30,7 +31,7 @@ from pinball.parts import (
     build_pearl,
     shadow_outlines,
 )
-from pinball.physics import Ball, Flipper, Lamp, Ramp, TableConfig, World
+from pinball.physics import Ball, Bumper, Flipper, Lamp, Ramp, TableConfig, World
 from pinball.playfield import (
     BALL_SAVE_LAMP,
     CHEST_LAMPS,
@@ -52,6 +53,8 @@ from pinball.table import CHEST_CENTER, LENGTH, WIDTH
 
 WINDOW_SIZE = (1280, 960)
 TABLE_AREA = pygame.Rect(0, 0, 852, 960)
+_DESKTOP_SHARE = 0.9
+"""The rest of the desktop is for the title bar and the system panels."""
 CAMERA = CameraConfig(
     target=(WIDTH / 2, LENGTH / 2),
     distance=2000.0,
@@ -85,6 +88,13 @@ _PULSE_TIME = 0.9
 _STREAK_LENGTH = 64
 _STREAK_ROWS = 9
 _STREAKS_PER_ROW = 4
+
+
+def fit_window(desktop: tuple[int, int]) -> tuple[int, int]:
+    """Return the window size. It is smaller than the picture if the desktop is too small."""
+    shares = [_DESKTOP_SHARE * room / size for room, size in zip(desktop, WINDOW_SIZE)]
+    scale = min(1.0, *shares)
+    return int(WINDOW_SIZE[0] * scale), int(WINDOW_SIZE[1] * scale)
 
 
 class Light:
@@ -247,23 +257,17 @@ class Renderer:
         parts = self._spinner.part(world.spinner.turn), self._chest.part(effects.chest)
         for part in parts:
             part.sprite.draw(self._view)
-        for pearl, lit in reversed(list(zip(self._pearls, world.pearls_lit))):
-            pearl[lit].draw(self._view)
         if world.held_balls:
             bell = self._table.bell
             self._draw_ball(bell.x, bell.y, -self._ball_radius)
             self._bell_rim.draw(self._view)
-        for sprite, up in reversed(list(zip(self._crates, world.crates_up))):
-            if up:
-                sprite.draw(self._view)
         flippers = (
             (world.left_flipper, self._left_flipper.sprite(world.left_flipper)),
             (world.right_flipper, self._right_flipper.sprite(world.right_flipper)),
         )
-        for _, sprite in flippers:
-            sprite.draw(self._view)
-        bumper_lights = self._find_bumper_lights(effects)
-        for sprite in bumper_lights:
+        fixtures = self._find_fixtures(world, effects)
+        fixtures |= {flipper.config: sprite for flipper, sprite in flippers}
+        for sprite in fixtures.values():
             sprite.draw(self._view)
         balls = sorted(world.balls, key=lambda ball: ball.y, reverse=True)
         for ball in balls:
@@ -273,6 +277,9 @@ class Renderer:
             for part in (*self._parts, *parts):
                 if any(self._hides(line, ball) for line in part.lines):
                     part.sprite.draw(self._view)
+                    for fixture in part.in_front:
+                        if fixture in fixtures:
+                            fixtures[fixture].draw(self._view)
             for flipper, sprite in flippers:
                 if self._is_behind((_pivot(flipper), flipper.tip), ball):
                     sprite.draw(self._view)
@@ -283,16 +290,26 @@ class Renderer:
                 self._draw_ball(ball.x, ball.y, world.ramp.height(ball.x, ball.y))
         self._hose.front.draw(self._view)
 
-    def _find_bumper_lights(self, effects: Effects) -> list[Sprite]:
-        return [
-            sprite
-            for sprite, bumper in zip(self._bumper_lights, self._table.bumpers)
-            if any(
-                math.dist((flash.x, flash.y), (bumper.x, bumper.y))
-                < bumper.radius + self._ball_radius + 1
-                for flash in effects.flashes
-            )
-        ]
+    def _find_fixtures(self, world: World, effects: Effects) -> dict[Fixture, Sprite]:
+        """Return the pearls, the crates that stand and the bumpers that are lit, far to near."""
+        table = self._table
+        pearls = zip(table.pearls, self._pearls, world.pearls_lit)
+        crates = zip(table.crates, self._crates, world.crates_up)
+        return {
+            **{pearl: sprites[lit] for pearl, sprites, lit in reversed(list(pearls))},
+            **{crate: sprite for crate, sprite, up in reversed(list(crates)) if up},
+            **{
+                bumper: sprite
+                for bumper, sprite in zip(table.bumpers, self._bumper_lights)
+                if self._is_lit(bumper, effects)
+            },
+        }
+
+    def _is_lit(self, bumper: Bumper, effects: Effects) -> bool:
+        reach = bumper.radius + self._ball_radius + 1
+        return any(
+            math.dist((flash.x, flash.y), (bumper.x, bumper.y)) < reach for flash in effects.flashes
+        )
 
     def _draw_ball(self, x: float, y: float, height: float) -> None:
         center = height + self._ball_radius

@@ -19,5 +19,8 @@ def load_scores(path: Path) -> list[int]:
 def add_score(path: Path, score: int) -> list[int]:
     """Save the score if it is one of the best. Return the saved scores, best first."""
     scores = sorted([*load_scores(path), score], reverse=True)[:SCORES_KEPT]
-    path.write_text(json.dumps(scores))
+    # A failed save must not damage the old file.
+    new_file = path.with_suffix(".new")
+    new_file.write_text(json.dumps(scores))
+    new_file.replace(path)
     return scores

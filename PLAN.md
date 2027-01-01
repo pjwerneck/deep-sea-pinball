@@ -139,6 +139,7 @@ tests/
 
 - Physics stays flat. Only `projection.py` knows about the camera, which is a pinhole camera above the player's end of the table.
 - The window is 1280 x 960: the table on the left, and a panel with score, depth, oxygen and messages on the right.
+- On a desktop that is too small for it, the window and the picture are scaled down.
 - All the artwork is made at startup, in about 2 seconds. A frame only puts sprites together.
 - The playfield is painted as seen from straight above. Then each row is scaled to its width on the screen, which gives the perspective.
 - Each zone has its own picture of the floor and the fixed parts. A part is drawn again over a ball that is behind it.

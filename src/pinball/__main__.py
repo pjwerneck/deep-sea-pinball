@@ -5,7 +5,7 @@ import pygame
 from pinball.effects import Effects
 from pinball.highscores import add_score, load_scores
 from pinball.physics import World
-from pinball.render import WINDOW_SIZE, Renderer
+from pinball.render import WINDOW_SIZE, Renderer, fit_window
 from pinball.rules import (
     RULES,
     Command,
@@ -35,7 +35,10 @@ NUDGE_KEYS = {pygame.K_z: (-1, 0), pygame.K_x: (1, 0), pygame.K_UP: (0, 1)}
 def main() -> None:
     pygame.mixer.init(SAMPLE_RATE, size=-16, channels=1, buffer=256, allowedchanges=0)
     pygame.init()
-    screen = pygame.display.set_mode(WINDOW_SIZE, pygame.SCALED)
+    window = pygame.display.set_mode(
+        fit_window(pygame.display.get_desktop_sizes()[0]), pygame.SCALED
+    )
+    screen = window if window.size == WINDOW_SIZE else pygame.Surface(WINDOW_SIZE)
     pygame.display.set_caption("Deep-Sea Salvage")
     clock = pygame.time.Clock()
     renderer = Renderer(screen, TABLE, RULES)
@@ -88,6 +91,8 @@ def main() -> None:
 
         effects.advance(frame_time, world, game)
         renderer.draw(world, game, effects, scores)
+        if screen is not window:
+            pygame.transform.smoothscale(screen, window.size, window)
         pygame.display.flip()
 
 

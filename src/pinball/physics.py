@@ -390,6 +390,8 @@ class Ball:
     vx: float
     vy: float
     on_ramp: bool = False
+    in_lane: bool = False
+    """The ball is in the plunger lane, or not yet fully through the gate."""
 
 
 class Flipper:
@@ -545,7 +547,7 @@ class World:
 
     def add_ball(self) -> None:
         x, y = self.config.ball_start
-        self.balls.append(Ball(x, y, 0.0, 0.0))
+        self.balls.append(Ball(x, y, 0.0, 0.0, in_lane=True))
 
     def load_bell(self) -> None:
         """Add a new ball to the bell."""
@@ -633,11 +635,9 @@ class World:
         self._collide_flipper(ball, self.left_flipper)
         self._collide_flipper(ball, self.right_flipper)
         self._collide_plunger(ball)
-        self._collide_gate(ball)
+        self._pass_gate(ball, events)
 
         new = ball.x, ball.y
-        if config.gate.crossed(old, new):
-            events.append(BallLaunched())
         if config.orbit.crossed(old, new):
             events.append(OrbitMade())
         if config.spinner.line.crossed_either_way(old, new):
@@ -735,19 +735,18 @@ class World:
             ball.y = plunger.y + reach
             self._bounce(ball, 0.0, 1.0, plunger.speed, 0.0)
 
-    def _collide_gate(self, ball: Ball) -> None:
-        gate = self.config.gate
-        if not gate.spans(ball.x, ball.y):
-            return
-        if 0 < gate.distance(ball.x, ball.y) < self.config.physics.ball_radius:
-            nx, ny = gate.normal
-            approach = ball.vx * nx + ball.vy * ny
-            if approach < 0:
-                # A ball that falls back halfway through the gate stays there. A push-out would
-                # make it jump.
-                ball.x -= approach * nx * self.config.physics.step
-                ball.y -= approach * ny * self.config.physics.step
-                self._bounce(ball, nx, ny, 0.0, 0.0)
+    def _pass_gate(self, ball: Ball, events: list[Event]) -> None:
+        """Let a ball out of the plunger lane, but not back in."""
+        gate, radius = self.config.gate, self.config.physics.ball_radius
+        closest = _closest_on_segment(gate.ax, gate.ay, gate.bx, gate.by, ball.x, ball.y)
+        if not ball.in_lane:
+            normal = _push_out(ball, *closest, radius)
+            if normal:
+                self._bounce(ball, *normal, 0.0, 0.0)
+        elif gate.distance(ball.x, ball.y) > 0 and math.dist(closest, (ball.x, ball.y)) >= radius:
+            # A ball that is only halfway through must be able to fall back to the plunger.
+            ball.in_lane = False
+            events.append(BallLaunched())
 
     def _bounce(
         self, ball: Ball, nx: float, ny: float, surface_speed: float, bounce: float

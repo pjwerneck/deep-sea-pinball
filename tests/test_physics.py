@@ -280,6 +280,15 @@ def test_the_gate_lets_the_ball_out_but_not_back_in():
     assert world.balls[0].x < LANE_X
 
 
+@pytest.mark.parametrize("pull", [0.490, 0.495, 0.500])
+def test_a_weak_launch_cannot_stop_in_the_gate(pull):
+    world = launch(pull)
+    launches = run(world, 6.0).count(BallLaunched())
+    back_on_plunger = any(ball.x > LANE_X and ball.y < 130.0 for ball in world.balls)
+    assert launches == (not back_on_plunger)
+    assert all(ball.y < 130.0 for ball in world.balls)
+
+
 def test_a_launch_does_not_count_as_an_orbit():
     world = launch(1.0)
     assert OrbitMade() not in run(world, 1.0)

@@ -14,7 +14,7 @@ from pinball.physics import (
 )
 from pinball.playfield import CHEST_LAMPS, KICKBACK_LAMP
 from pinball.projection import Camera
-from pinball.render import CAMERA, WINDOW_SIZE, Renderer
+from pinball.render import CAMERA, WINDOW_SIZE, Renderer, fit_window
 from pinball.rules import RULES, Cue, Game, NudgeTable, Phase, PlayCue
 from pinball.table import TABLE
 
@@ -77,12 +77,62 @@ def test_a_bumper_lights_up_when_the_ball_hits_it(renderer, screen):
     assert brightness(screen, bumper.x, bumper.y, 38.0) > before + 30
 
 
+def test_a_lit_bumper_stays_lit_in_front_of_the_ball(renderer, screen):
+    world, effects, bumper = World(TABLE), Effects(RULES), TABLE.bumpers[2]
+    behind = bumper.x, bumper.y + bumper.radius + TABLE.physics.ball_radius
+    effects.show(BumperHit(*behind))
+    levels = []
+    for world.balls in ([], [Ball(*behind, 0.0, 0.0)]):
+        renderer.draw(world, Game(RULES), effects, [])
+        levels.append(brightness(screen, bumper.x, bumper.y, 38.0))
+    assert levels[1] == pytest.approx(levels[0], abs=1)
+
+
+@pytest.mark.parametrize(
+    "spot",
+    [
+        (20.0, 712.0),
+        (43.5, 580.0),
+        (494.0, 113.5),
+        (494.0, 600.0),
+        (460.0, 545.0),
+        (41.0, 198.0),
+        (437.0, 198.0),
+    ],
+)
+def test_a_ball_changes_the_picture_only_around_itself(renderer, screen, spot):
+    world = World(TABLE)
+    renderer.draw(world, Game(RULES), Effects(RULES), [])
+    before = screen.copy()
+    world.balls = [Ball(*spot, 0.0, 0.0)]
+    renderer.draw(world, Game(RULES), Effects(RULES), [])
+    around = pygame.Rect(0, 0, 110, 110)
+    around.center = Camera(CAMERA).project(*spot, TABLE.physics.ball_radius)
+    for picture in (before, screen):
+        picture.fill((0, 0, 0), around)
+    same = pygame.mask.from_threshold(screen, (0, 0, 0), (60, 60, 60, 255), before)
+    assert same.count() > WINDOW_SIZE[0] * WINDOW_SIZE[1] - 15
+
+
 @pytest.mark.parametrize("y", [-20.0, 1067.0])
 @pytest.mark.parametrize("radius", [1.5, 5.0])
 def test_the_largest_and_smallest_bubbles_can_be_drawn(renderer, y, radius):
     effects = Effects(RULES)
     effects.particles = [Particle(Kind.BUBBLE, 237.0, y, 110.0, 0.0, 0.0, 0.0, radius, 1.0)]
     renderer.draw(World(TABLE), Game(RULES), effects, [])
+
+
+@pytest.mark.parametrize(
+    ("desktop", "size"),
+    [
+        ((1920, 1080), (1280, 960)),
+        ((3840, 2160), (1280, 960)),
+        ((1366, 768), (921, 691)),
+        ((1000, 2000), (900, 675)),
+    ],
+)
+def test_the_window_fits_on_the_desktop(desktop, size):
+    assert fit_window(desktop) == size
 
 
 def test_tilt_can_be_drawn(renderer):

@@ -3,7 +3,7 @@
 import math
 import random
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pygame
 
@@ -61,6 +61,8 @@ from pinball.table import (
 )
 
 type Line = tuple[Point, Point]
+type Fixture = Wall | Bumper | FlipperConfig
+"""A pearl, a crate, a bumper or a flipper."""
 
 _STEEL = (176, 190, 204)
 _HULL = (58, 96, 112)
@@ -93,6 +95,8 @@ class Part:
 
     lines: tuple[Line, ...]
     sprite: Sprite
+    in_front: tuple[Fixture, ...] = ()
+    """Fixtures with their own sprites. Draw them again after the part, far to near."""
 
 
 def build_fixed_parts(camera: Camera, table: TableConfig, ramp: Ramp) -> list[Part]:
@@ -106,19 +110,22 @@ def build_fixed_parts(camera: Camera, table: TableConfig, ramp: Ramp) -> list[Pa
         ),
     ]
     gate = (table.gate.ax, table.gate.ay), (table.gate.bx, table.gate.by)
-    lane = [(LANE_X, 0.0), (LANE_X, 420.0), (LANE_X, gate[0][1])]
+    lane = _rail_part(camera, [(LANE_X, 0.0), (LANE_X, 420.0), (LANE_X, gate[0][1])], _STEEL)
     parts = [
         _rail_part(camera, orbit, BRASS),
-        _rail_part(camera, lane, _STEEL),
-        _gate_part(camera, gate),
-        *(_rail_part(camera, path, _STEEL) for path in RAILS),
+        lane,
+        _rail_part(camera, RAILS[0], _STEEL, (table.left_flipper,)),
+        _rail_part(camera, RAILS[1], _STEEL, (table.right_flipper,)),
         *(_clam_part(camera, clam) for clam in CLAMS),
         *(_bumper_part(camera, bumper) for bumper in table.bumpers),
         _ramp_part(camera, ramp),
-        _block_part(camera, DOCK, (96, 88, 92), BRASS),
-        _block_part(camera, REEF, (176, 84, 96), (255, 170, 150)),
+        _block_part(camera, DOCK, (96, 88, 92), BRASS, table.crates[::-1]),
     ]
-    return sorted(parts, key=lambda part: _distance(camera, part), reverse=True)
+    parts.sort(key=lambda part: _distance(camera, part), reverse=True)
+    # These two touch the lane rail on the near side, so they also go above each ball behind it.
+    gate_part = _gate_part(camera, gate)
+    reef = _block_part(camera, REEF, (176, 84, 96), (255, 170, 150), table.pearls[::-1])
+    return [*parts, *(replace(part, lines=part.lines + lane.lines) for part in (gate_part, reef))]
 
 
 def build_hull(camera: Camera) -> list[Sprite]:
@@ -517,7 +524,9 @@ def shadow_outlines(table: TableConfig, ramp: Ramp) -> list[tuple[Sequence[Point
     return shadows
 
 
-def _rail_part(camera: Camera, path: Sequence[Point], color: Color) -> Part:
+def _rail_part(
+    camera: Camera, path: Sequence[Point], color: Color, in_front: tuple[Fixture, ...] = ()
+) -> Part:
     posts = [
         face
         for end in (path[0], path[-1])
@@ -526,7 +535,7 @@ def _rail_part(camera: Camera, path: Sequence[Point], color: Color) -> Part:
         )
     ]
     faces = rail(path, corner_normals(path), _RAIL_HEIGHT, 2.3, color)
-    return Part(_lines(path), render(camera, [*faces, *posts]))
+    return Part(_lines(path), render(camera, [*faces, *posts]), in_front)
 
 
 def _gate_part(camera: Camera, gate: Line) -> Part:
@@ -568,7 +577,7 @@ def _clam_part(camera: Camera, clam: Sequence[Point]) -> Part:
 
 def _bumper_part(camera: Camera, bumper: Bumper) -> Part:
     line = (bumper.x - bumper.radius, bumper.y), (bumper.x + bumper.radius, bumper.y)
-    return Part((line,), render(camera, *_bumper_faces(bumper, 1.0, 0.12)))
+    return Part((line,), render(camera, *_bumper_faces(bumper, 1.0, 0.12)), (bumper,))
 
 
 def _bumper_faces(bumper: Bumper, puff: float, glow: float) -> list[list[Face]]:
@@ -668,7 +677,13 @@ def _ramp_part(camera: Camera, ramp: Ramp) -> Part:
     return Part(lines, render(camera, sides, plate, arrows))
 
 
-def _block_part(camera: Camera, outline: Sequence[Point], color: Color, trim: Color) -> Part:
+def _block_part(
+    camera: Camera,
+    outline: Sequence[Point],
+    color: Color,
+    trim: Color,
+    targets: tuple[Wall, ...],
+) -> Part:
     """Return the low block behind a row of targets."""
     sides = prism_sides(outline, 0.0, _BLOCK_HEIGHT, matte(mix(color, (0, 0, 0), 0.15)))
     xs, ys = zip(*outline)
@@ -676,9 +691,8 @@ def _block_part(camera: Camera, outline: Sequence[Point], color: Color, trim: Co
     deck.polygon(outline, color)
     _weather(deck, 4)
     deck.stroke(outline, 4.0, trim)
-    return Part(
-        _lines(outline), _stack(render(camera, sides), lay_flat(deck, camera, _BLOCK_HEIGHT))
-    )
+    block = _stack(render(camera, sides), lay_flat(deck, camera, _BLOCK_HEIGHT))
+    return Part(_lines(outline), block, targets)
 
 
 def _chest_faces(share: float) -> list[list[Face]]:
