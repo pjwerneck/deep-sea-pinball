@@ -1,0 +1,16 @@
+[project]
+name = "pinball"
+version = "0.1.0"
+description = "Deep-sea salvage pinball prototype"
+requires-python = ">=3.12"
+dependencies = ["pygame-ce"]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
