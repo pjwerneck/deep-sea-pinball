@@ -1,7 +1,7 @@
 """Flat-table pinball physics. Units are millimeters, seconds and radians."""
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
 from itertools import combinations
@@ -109,6 +109,10 @@ class Tripwire:
     def crossed(self, old: tuple[float, float], new: tuple[float, float]) -> bool:
         return self.distance(*old) <= 0 < self.distance(*new) and self.spans(*new)
 
+    def crossed_either_way(self, old: tuple[float, float], new: tuple[float, float]) -> bool:
+        changed = (self.distance(*old) <= 0) != (self.distance(*new) <= 0)
+        return changed and self.spans(*new)
+
 
 @dataclass(frozen=True)
 class Bumper:
@@ -206,6 +210,30 @@ class PlungerConfig:
             raise ValueError(f"Plunger left must be less than right, got {self.left}, {self.right}")
 
 
+@dataclass(frozen=True)
+class SpinnerConfig:
+    line: Tripwire
+    radius: float
+    """The edge of the flap is this far from the axle and gets the speed of the ball."""
+    friction: float
+    """Share of the speed that the spinner loses in a second."""
+    lowest_speed: float
+    """Turns in a second. At this speed, the spinner ends its turn and stops."""
+
+    def __post_init__(self) -> None:
+        _require_positive(self, "radius", "friction", "lowest_speed")
+
+
+@dataclass(frozen=True)
+class KickbackConfig:
+    trigger: Tripwire
+    speed: float
+    """Speed of the ball up the table after the kick."""
+
+    def __post_init__(self) -> None:
+        _require_positive(self, "speed")
+
+
 class Lamp(Enum):
     CRATES = auto()
     BELL = auto()
@@ -243,6 +271,11 @@ class TableConfig:
     bumpers: tuple[Bumper, ...]
     slingshots: tuple[Slingshot, ...]
     crates: tuple[Wall, ...]
+    pearls: tuple[Wall, ...]
+    """Standing targets. When the last one gets its light, all of them go dark again."""
+    chest: tuple[Wall, ...]
+    spinner: SpinnerConfig
+    kickback: KickbackConfig
     bell: BellConfig
     ramp: RampConfig
     orbit: Tripwire
@@ -290,6 +323,34 @@ class CratesCleared:
 
 
 @dataclass(frozen=True)
+class PearlHit:
+    x: float
+    y: float
+
+
+@dataclass(frozen=True)
+class PearlsLit:
+    pass
+
+
+@dataclass(frozen=True)
+class ChestHit:
+    x: float
+    y: float
+
+
+@dataclass(frozen=True)
+class SpinnerTurned:
+    pass
+
+
+@dataclass(frozen=True)
+class BallKicked:
+    x: float
+    y: float
+
+
+@dataclass(frozen=True)
 class OrbitMade:
     pass
 
@@ -311,6 +372,11 @@ type Event = (
     | SlingshotHit
     | CrateHit
     | CratesCleared
+    | PearlHit
+    | PearlsLit
+    | ChestHit
+    | SpinnerTurned
+    | BallKicked
     | OrbitMade
     | RampMade
     | BellEntered
@@ -377,6 +443,32 @@ class Plunger:
                 self.speed = 0.0
 
 
+class Spinner:
+    def __init__(self, config: SpinnerConfig) -> None:
+        self.config = config
+        self.turn = 0.0
+        """Position of the flap, from 0 to 1. The flap hangs down at 0."""
+        self.speed = 0.0
+        """Turns in a second."""
+
+    def push(self, ball_speed: float) -> None:
+        self.speed = max(self.speed, ball_speed / (math.tau * self.config.radius))
+
+    def advance(self, dt: float) -> bool:
+        """Return whether the spinner ends a turn in this step."""
+        if not self.speed:
+            return False
+        lowest = self.config.lowest_speed
+        self.speed = max(self.speed * (1 - self.config.friction * dt), lowest)
+        self.turn += self.speed * dt
+        if self.turn < 1:
+            return False
+        self.turn -= 1
+        if self.speed == lowest:
+            self.turn = self.speed = 0.0
+        return True
+
+
 class Ramp:
     def __init__(self, config: RampConfig) -> None:
         self.config = config
@@ -396,14 +488,12 @@ class Ramp:
 
     def _side(self, direction: int) -> list[tuple[float, float]]:
         """Return the left edge for direction 1, or the right edge for direction -1."""
-        path = self.config.path
-        normals = [Tripwire(a.x, a.y, b.x, b.y).normal for a, b in zip(path, path[1:])]
         edge = []
-        for point, (ax, ay), (bx, by) in zip(
-            path, [normals[0], *normals], [*normals, normals[-1]]
+        for point, (nx, ny) in zip(
+            self.config.path, corner_normals([(point.x, point.y) for point in self.config.path])
         ):
-            offset = direction * point.width / 2 / (1 + ax * bx + ay * by)
-            edge.append((point.x + (ax + bx) * offset, point.y + (ay + by) * offset))
+            offset = direction * point.width / 2
+            edge.append((point.x + nx * offset, point.y + ny * offset))
         return edge
 
     def locate(self, x: float, y: float) -> tuple[int, float]:
@@ -440,12 +530,16 @@ class World:
         self.balls: list[Ball] = []
         self.held_balls: list[Ball] = []
         self.crates_up = [True] * len(config.crates)
+        self.pearls_lit = [False] * len(config.pearls)
+        self.kickback_ready = False
+        """The kickback works once. Then it is not ready."""
         self.lit_lamps: frozenset[Lamp] = frozenset()
         self.current = 0.0
         """Sideways acceleration in the current area. A positive value pushes to the right."""
         self.left_flipper = Flipper(config.left_flipper)
         self.right_flipper = Flipper(config.right_flipper)
         self.plunger = Plunger(config.plunger)
+        self.spinner = Spinner(config.spinner)
         self.ramp = Ramp(config.ramp)
         self._table_walls = config.walls + self.ramp.base_walls
 
@@ -484,6 +578,8 @@ class World:
         self.plunger.advance(dt)
 
         events: list[Event] = []
+        if self.spinner.advance(dt):
+            events.append(SpinnerTurned())
         for ball in self.balls[:]:
             old = ball.x, ball.y
             ball.vy -= physics.gravity * dt
@@ -530,6 +626,10 @@ class World:
             if normal and _kick(ball, *normal, slingshot.kick):
                 events.append(SlingshotHit(ball.x, ball.y))
         self._collide_crates(ball, events)
+        self._collide_pearls(ball, events)
+        for side in config.chest:
+            if self._hit_target(ball, side):
+                events.append(ChestHit(ball.x, ball.y))
         self._collide_flipper(ball, self.left_flipper)
         self._collide_flipper(ball, self.right_flipper)
         self._collide_plunger(ball)
@@ -540,6 +640,12 @@ class World:
             events.append(BallLaunched())
         if config.orbit.crossed(old, new):
             events.append(OrbitMade())
+        if config.spinner.line.crossed_either_way(old, new):
+            self.spinner.push(math.hypot(ball.vx, ball.vy))
+        if self.kickback_ready and config.kickback.trigger.crossed(old, new):
+            self.kickback_ready = False
+            ball.vx, ball.vy = 0.0, config.kickback.speed
+            events.append(BallKicked(ball.x, ball.y))
         if self.ramp.entry.crossed(old, new):
             ball.on_ramp = True
         elif math.dist(new, (config.bell.x, config.bell.y)) < config.bell.radius:
@@ -589,6 +695,28 @@ class World:
                 if not any(self.crates_up):
                     events.append(CratesCleared())
 
+    def _collide_pearls(self, ball: Ball, events: list[Event]) -> None:
+        for index, pearl in enumerate(self.config.pearls):
+            if not self._hit_target(ball, pearl):
+                continue
+            if self.pearls_lit[index]:
+                # A player cannot aim at one pearl, so this hit lights a dark one.
+                index = self.pearls_lit.index(False)
+            self.pearls_lit[index] = True
+            events.append(PearlHit(ball.x, ball.y))
+            if all(self.pearls_lit):
+                self.pearls_lit = [False] * len(self.pearls_lit)
+                events.append(PearlsLit())
+
+    def _hit_target(self, ball: Ball, target: Wall) -> bool:
+        """Bounce the ball and return whether the hit counts. A ball that rolls along does not."""
+        normal = self._touch(ball, target)
+        if not normal:
+            return False
+        impact = -(ball.vx * normal[0] + ball.vy * normal[1])
+        self._bounce(ball, *normal, 0.0, target.bounce)
+        return impact > self.config.physics.rest_speed
+
     def _collide_flipper(self, ball: Ball, flipper: Flipper) -> None:
         config = flipper.config
         pivot_x, pivot_y = config.pivot_x, config.pivot_y
@@ -636,6 +764,15 @@ class World:
         ball.vx += impact * nx
         ball.vy += impact * ny
         return True
+
+
+def corner_normals(path: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Return the offset to the left of each point that moves the whole path by 1 mm."""
+    normals = [Tripwire(*a, *b).normal for a, b in zip(path, path[1:])]
+    return [
+        ((ax + bx) / (1 + ax * bx + ay * by), (ay + by) / (1 + ax * bx + ay * by))
+        for (ax, ay), (bx, by) in zip([normals[0], *normals], [*normals, normals[-1]])
+    ]
 
 
 def _push_out(ball: Ball, px: float, py: float, reach: float) -> tuple[float, float] | None:

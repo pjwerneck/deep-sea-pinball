@@ -8,26 +8,33 @@ from pinball.physics import (
     Arc,
     Ball,
     BallDrained,
+    BallKicked,
     BallLaunched,
     BellEntered,
     BumperHit,
+    ChestHit,
     CrateHit,
     CratesCleared,
     Event,
     OrbitMade,
+    PearlHit,
+    PearlsLit,
     RampMade,
     SlingshotHit,
+    SpinnerTurned,
     TableConfig,
     Wall,
     World,
 )
-from pinball.table import LANE_X, LENGTH, TABLE, WIDTH
+from pinball.table import CHEST, LANE_X, LENGTH, TABLE, WIDTH
 
 RADIUS = TABLE.physics.ball_radius
 GRAVITY = TABLE.physics.gravity
 
 
-EMPTY_TABLE = dataclasses.replace(TABLE, walls=(), bumpers=(), slingshots=(), crates=())
+EMPTY_TABLE = dataclasses.replace(
+    TABLE, walls=(), bumpers=(), slingshots=(), crates=(), pearls=(), chest=()
+)
 
 
 def run(world: World, seconds: float) -> list[Event]:
@@ -87,6 +94,7 @@ def random_play(seed: int, seconds: int, balls: int = 1) -> list[tuple[float, fl
     world = World(TABLE)
     world.balls = [Ball(100.0 + 90.0 * index, 450.0, 0.0, 0.0) for index in range(balls - 1)]
     world.add_ball()
+    world.kickback_ready = True
     path = []
     for step in range(round(seconds / TABLE.physics.step)):
         if step % 50 == 0:
@@ -101,6 +109,8 @@ def random_play(seed: int, seconds: int, balls: int = 1) -> list[tuple[float, fl
                     world.balls.append(Ball(rng.uniform(100.0, 370.0), 450.0, 0.0, 0.0))
                 case BellEntered():
                     world.eject_ball()
+                case BallLaunched():
+                    world.kickback_ready = True
                 case CratesCleared():
                     world.reset_crates()
         path += [(ball.x, ball.y) for ball in world.balls]
@@ -139,7 +149,7 @@ def test_ball_rests_on_a_raised_flipper():
 
 
 def test_flip_from_a_trap_reaches_the_top_of_the_table():
-    world = flip_after(0.4, table=dataclasses.replace(TABLE, bumpers=()))
+    world = flip_after(0.4, table=dataclasses.replace(TABLE, bumpers=(), chest=()))
     highest = 0.0
     for _ in range(500):
         world.step()
@@ -198,7 +208,10 @@ def test_config_rejects_a_value_that_is_not_positive():
     ("side", "delay", "kind"),
     [
         ("left", 0.342, BellEntered),
-        ("left", 0.412, BumperHit),
+        ("left", 0.396, BumperHit),
+        ("left", 0.426, ChestHit),
+        ("left", 0.526, PearlHit),
+        ("right", 0.376, ChestHit),
         ("left", 0.467, RampMade),
         ("right", 0.472, OrbitMade),
         ("right", 0.494, CrateHit),
@@ -207,7 +220,8 @@ def test_config_rejects_a_value_that_is_not_positive():
 def test_each_shot_has_a_timing_window(side, delay, kind):
     for offset in (-0.004, 0.0, 0.004):
         world = flip_after(delay + offset, side)
-        assert type(run(world, 2.5)[0]) is kind
+        events = [type(event) for event in run(world, 2.5)]
+        assert next(event for event in events if event is not SpinnerTurned) is kind
 
 
 @pytest.mark.parametrize(
@@ -351,3 +365,65 @@ def test_a_nudge_pushes_only_balls_on_the_table():
     world.balls.append(ramp_ball)
     world.nudge(-220.0, 0.0)
     assert (table_ball.vx, ramp_ball.vx) == (-220.0, 0.0)
+
+
+@pytest.mark.parametrize("targets", [(0, 1, 2), (1, 1, 1), (2, 2, 0)])
+def test_any_three_hits_light_all_the_pearls_and_make_them_dark_again(targets):
+    world = World(TABLE)
+    events = []
+    for number, target in enumerate(targets):
+        assert sum(world.pearls_lit) == number
+        pearl = TABLE.pearls[target]
+        world.balls = [Ball(430.0, (pearl.ay + pearl.by) / 2, 600.0, 0.0)]
+        events += run(world, 0.1)
+    assert [type(event) for event in events] == [PearlHit, PearlHit, PearlHit, PearlsLit]
+    assert world.pearls_lit == [False, False, False]
+
+
+def test_a_ball_that_rolls_along_the_wall_lights_no_pearl():
+    world = world_with_ball(Ball(LANE_X - RADIUS, 640.0, 0.0, 0.0))
+    assert run(world, 0.7) == []
+    assert world.balls[0].y < TABLE.pearls[-1].by
+
+
+def test_a_shot_at_the_chest_bounces_off():
+    ball = Ball(290.0, 560.0, 0.0, 1000.0)
+    world = world_with_ball(ball)
+    run_until(world, ChestHit)
+    assert ball.vy < 0
+
+
+@pytest.mark.parametrize("step", range(8))
+def test_a_ball_cannot_stop_behind_the_chest(step):
+    xs, ys = zip(*CHEST)
+    x = min(xs) + (max(xs) - min(xs)) * step / 7
+    ball = Ball(x, max(ys) + RADIUS + 1.0, 0.0, 0.0)
+    run(world_with_ball(ball), 2.0)
+    assert ball.y < min(ys)
+
+
+def turns(speed: float) -> int:
+    world = world_with_ball(Ball(37.0, 760.0, 0.0, speed), EMPTY_TABLE)
+    count = run(world, 6.0).count(SpinnerTurned())
+    assert (world.spinner.turn, world.spinner.speed) == (0.0, 0.0)
+    return count
+
+
+def test_a_faster_ball_turns_the_spinner_more_times():
+    assert 0 < turns(400.0) < turns(1000.0) < turns(2000.0)
+
+
+def test_the_spinner_also_turns_for_a_ball_that_comes_down():
+    world = world_with_ball(Ball(37.0, 790.0, 0.0, -800.0), EMPTY_TABLE)
+    assert SpinnerTurned() in run(world, 1.0)
+
+
+def test_the_kickback_saves_one_ball():
+    world = world_with_ball(Ball(21.0, 290.0, 0.0, 0.0))
+    world.kickback_ready = True
+    run_until(world, BallKicked)
+    assert world.balls[0].vy > 1500.0
+    run(world, 0.3)
+    assert world.balls[0].x > 42.0 and world.balls[0].y > 400.0
+    world.balls = [Ball(21.0, 290.0, 0.0, 0.0)]
+    assert run(world, 2.0) == [BallDrained()]

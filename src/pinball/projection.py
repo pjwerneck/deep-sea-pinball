@@ -31,8 +31,10 @@ class Camera:
         self._cos = math.cos(config.tilt)
         self.x = config.target[0]
         self.y = config.target[1] - config.distance * self._cos
+        self.z = config.distance * self._sin
 
-    def _depth(self, y: float, z: float) -> float:
+    def depth(self, y: float, z: float) -> float:
+        """Return the distance in front of the camera."""
         depth = self.config.distance + (y - self.config.target[1]) * self._cos - z * self._sin
         if depth <= 0:
             raise ValueError(f"point y={y}, z={z} is behind the camera")
@@ -40,7 +42,7 @@ class Camera:
 
     def scale(self, y: float, z: float) -> float:
         """Return the pixels for each millimeter at this point."""
-        return self.config.focal / self._depth(y, z)
+        return self.config.focal / self.depth(y, z)
 
     def project(self, x: float, y: float, z: float) -> tuple[float, float]:
         target_x, target_y = self.config.target
@@ -48,3 +50,9 @@ class Camera:
         scale = self.scale(y, z)
         up = (y - target_y) * self._sin + z * self._cos
         return center_x + (x - target_x) * scale, center_y - up * scale
+
+    def plane_y(self, screen_y: float, z: float) -> float:
+        """Return the table `y` that shows at this screen row, for points at height `z`."""
+        rise = (self.config.screen_center[1] - screen_y) / self.config.focal
+        offset = rise * (self.config.distance - z * self._sin) - z * self._cos
+        return self.config.target[1] + offset / (self._sin - rise * self._cos)

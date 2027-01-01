@@ -6,16 +6,21 @@ from enum import Enum, auto
 
 from pinball.physics import (
     BallDrained,
+    BallKicked,
     BallLaunched,
     BellEntered,
     BumperHit,
+    ChestHit,
     CrateHit,
     CratesCleared,
     Event,
     Lamp,
     OrbitMade,
+    PearlHit,
+    PearlsLit,
     RampMade,
     SlingshotHit,
+    SpinnerTurned,
 )
 
 _SHOT_LAMPS = {OrbitMade: Lamp.ORBIT, RampMade: Lamp.RAMP, CratesCleared: Lamp.CRATES}
@@ -54,11 +59,17 @@ class RulesConfig:
     oxygen_tank: float
     low_oxygen: float
     ramp_oxygen: float
+    pearl_save: float
+    """Ball save time for all the pearls."""
+    chest_hits: int
+    """Hits that open the chest."""
+    chest_open_time: float
     nudge_speed: float
     nudges_allowed: int
     """One more nudge than this in the nudge window tilts the table."""
     nudge_window: float
     points: Mapping[type, int]
+    chest_bonus: int
     mission_points: int
     surfacing_bonus: int
     zones: tuple[ZoneConfig, ...]
@@ -66,6 +77,8 @@ class RulesConfig:
     def __post_init__(self) -> None:
         if self.balls < 1:
             raise ValueError(f"RulesConfig.balls must be 1 or more, got {self.balls}")
+        if self.chest_hits < 1:
+            raise ValueError(f"RulesConfig.chest_hits must be 1 or more, got {self.chest_hits}")
         if self.oxygen_tank <= 0:
             raise ValueError(f"RulesConfig.oxygen_tank must be positive, got {self.oxygen_tank}")
         if not self.zones:
@@ -78,6 +91,8 @@ class RulesConfig:
             "notice_time",
             "low_oxygen",
             "ramp_oxygen",
+            "pearl_save",
+            "chest_open_time",
             "nudge_speed",
             "nudges_allowed",
             "nudge_window",
@@ -98,17 +113,24 @@ RULES = RulesConfig(
     oxygen_tank=60.0,
     low_oxygen=15.0,
     ramp_oxygen=20.0,
+    pearl_save=8.0,
+    chest_hits=6,
+    chest_open_time=3.0,
     nudge_speed=220.0,
     nudges_allowed=3,
     nudge_window=6.0,
     points={
         SlingshotHit: 10,
         BumperHit: 100,
+        SpinnerTurned: 50,
+        ChestHit: 250,
         CrateHit: 500,
+        PearlHit: 500,
         OrbitMade: 1_000,
         RampMade: 2_000,
         CratesCleared: 5_000,
     },
+    chest_bonus=10_000,
     mission_points=25_000,
     surfacing_bonus=100_000,
     zones=(
@@ -151,6 +173,7 @@ class Cue(Enum):
 
     FLIPPER = auto()
     SALVAGE = auto()
+    TREASURE = auto()
     LOW_OXYGEN = auto()
     NO_OXYGEN = auto()
     TILT = auto()
@@ -178,6 +201,11 @@ class ResetCrates:
 
 
 @dataclass(frozen=True)
+class SetKickback:
+    ready: bool
+
+
+@dataclass(frozen=True)
 class SetLamps:
     lit: frozenset[Lamp]
 
@@ -199,7 +227,15 @@ class PlayCue:
 
 
 type Command = (
-    ServeBall | LoadBell | EjectBall | ResetCrates | SetLamps | SetCurrent | NudgeTable | PlayCue
+    ServeBall
+    | LoadBell
+    | EjectBall
+    | ResetCrates
+    | SetKickback
+    | SetLamps
+    | SetCurrent
+    | NudgeTable
+    | PlayCue
 )
 
 
@@ -230,10 +266,13 @@ class Game:
         self._nudges: list[float] = []
         self._save_ends: float | None = None
         """End of the ball save, or None before the first launch of the ball."""
+        self._chest_hits = 0
+        self._chest_closes = 0.0
         self._notice = ""
         self._notice_ends = 0.0
         self._scheduled: list[tuple[float, Command]] = []
         self._schedule(0.0, ServeBall())
+        self._schedule(0.0, SetKickback(True))
         self._go_to(0, Phase.EXPLORE)
 
     @property
@@ -244,6 +283,13 @@ class Game:
     def ball_save_on(self) -> bool:
         started = self._save_ends is not None
         return started and self.time < self._save_ends and not self.tilted
+
+    @property
+    def chest_share(self) -> float:
+        """Return how far the chest is open, from 0 to 1."""
+        if self.time < self._chest_closes:
+            return 1.0
+        return self._chest_hits / self.config.chest_hits
 
     @property
     def notice(self) -> str | None:
@@ -291,6 +337,7 @@ class Game:
         if len(self._nudges) > self.config.nudges_allowed:
             self.tilted = True
             self._schedule(0.0, PlayCue(Cue.TILT))
+            self._schedule(0.0, SetKickback(False))
         elif len(self._nudges) == self.config.nudges_allowed:
             self._announce("Careful! One more nudge tilts the table")
 
@@ -321,7 +368,8 @@ class Game:
                 if not self._rolling and not self._held:
                     self._end_ball()
                 return
-        if not self.tilted:
+        # The spinner can still turn after the last ball.
+        if not self.tilted and not self.over:
             self._reward(event)
             self._advance_mission(event)
 
@@ -334,8 +382,27 @@ class Game:
     def _reward(self, event: Event) -> None:
         if type(event) in self.config.points:
             self.score += self.config.points[type(event)] * self.zone.multiplier
-        if type(event) is RampMade:
-            self.oxygen = min(self.oxygen + self.config.ramp_oxygen, self.config.oxygen_tank)
+        match event:
+            case RampMade():
+                self.oxygen = min(self.oxygen + self.config.ramp_oxygen, self.config.oxygen_tank)
+            case PearlsLit():
+                self._save_ends = max(self._save_ends, self.time + self.config.pearl_save)
+                self._announce("All pearls lit! Ball save is on")
+            case BallKicked():
+                self._announce("Harpoon! The ball stays in play")
+            case ChestHit() if self.time >= self._chest_closes:
+                self._hit_chest()
+
+    def _hit_chest(self) -> None:
+        self._chest_hits += 1
+        if self._chest_hits < self.config.chest_hits:
+            return
+        bonus = self.config.chest_bonus * self.zone.multiplier
+        self.score += bonus
+        self._chest_hits = 0
+        self._chest_closes = self.time + self.config.chest_open_time
+        self._schedule(0.0, PlayCue(Cue.TREASURE))
+        self._announce(f"Treasure! Bonus {bonus:,}")
 
     def _advance_mission(self, event: Event) -> None:
         match self.phase, event:
@@ -389,6 +456,7 @@ class Game:
             self.ball += 1
             self.oxygen = self.config.oxygen_tank
             self._save_ends = None
+            self._schedule(0.0, SetKickback(True))
         self.tilted = False
         self._nudges = []
         self._schedule(0.0, ServeBall())

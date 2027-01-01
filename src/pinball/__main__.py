@@ -18,6 +18,7 @@ from pinball.rules import (
     ResetCrates,
     ServeBall,
     SetCurrent,
+    SetKickback,
     SetLamps,
 )
 from pinball.sound import SAMPLE_RATE, Sounds
@@ -38,7 +39,7 @@ def main() -> None:
     pygame.display.set_caption("Deep-Sea Salvage")
     clock = pygame.time.Clock()
     renderer = Renderer(screen, TABLE, RULES)
-    sounds, effects = Sounds(), Effects()
+    sounds, effects = Sounds(), Effects(RULES)
     score_file = Path(pygame.system.get_pref_path("pinball", "deep-sea-salvage")) / "scores.json"
     scores = load_scores(score_file)
     world, game = World(TABLE), Game(RULES)
@@ -85,7 +86,7 @@ def main() -> None:
         if game.over and not was_over:
             scores = add_score(score_file, game.score)
 
-        effects.advance(frame_time)
+        effects.advance(frame_time, world, game)
         renderer.draw(world, game, effects, scores)
         pygame.display.flip()
 
@@ -100,6 +101,8 @@ def run_command(command: Command, world: World) -> None:
             world.eject_ball()
         case ResetCrates():
             world.reset_crates()
+        case SetKickback(ready):
+            world.kickback_ready = ready
         case SetLamps(lit):
             world.lit_lamps = lit
         case SetCurrent(acceleration):

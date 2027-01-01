@@ -6,16 +6,21 @@ import pytest
 from pinball.__main__ import run_command
 from pinball.physics import (
     BallDrained,
+    BallKicked,
     BallLaunched,
     BellEntered,
     BumperHit,
+    ChestHit,
     CrateHit,
     CratesCleared,
     Event,
     Lamp,
     OrbitMade,
+    PearlHit,
+    PearlsLit,
     RampMade,
     SlingshotHit,
+    SpinnerTurned,
     World,
 )
 from pinball.rules import (
@@ -31,11 +36,13 @@ from pinball.rules import (
     ResetCrates,
     ServeBall,
     SetCurrent,
+    SetKickback,
     SetLamps,
 )
 from pinball.table import TABLE
 
 BUMPER = BumperHit(0.0, 0.0)
+CHEST = ChestHit(0.0, 0.0)
 START_MISSION = (CratesCleared(), BellEntered())
 SUNLIGHT = (*START_MISSION, OrbitMade(), OrbitMade(), BellEntered())
 TWILIGHT = (*START_MISSION, RampMade(), RampMade(), OrbitMade(), BellEntered())
@@ -76,6 +83,9 @@ def nudge(game: Game, times: int) -> list[Command]:
     [
         (SlingshotHit(0.0, 0.0), 10),
         (BUMPER, 100),
+        (SpinnerTurned(), 50),
+        (CHEST, 250),
+        (PearlHit(0.0, 0.0), 500),
         (CrateHit(0.0, 0.0), 500),
         (OrbitMade(), 1_000),
         (RampMade(), 2_000),
@@ -117,7 +127,9 @@ def test_the_game_ends_after_the_last_ball():
         assert (game.ball, game.over) == (ball, False)
         game.advance([BallLaunched()], 0.0)
         commands = game.advance([BallDrained()], RULES.ball_save)
-        assert commands == ([PlayCue(Cue.GAME_OVER)] if ball == 3 else [ServeBall()])
+        assert commands == (
+            [PlayCue(Cue.GAME_OVER)] if ball == 3 else [SetKickback(True), ServeBall()]
+        )
     assert game.over
 
 
@@ -174,7 +186,7 @@ def test_collected_salvage_starts_multiball():
     game.advance([], RULES.ball_save)
     assert game.advance([BallDrained()], 0.0) == []
     assert game.ball == 1
-    assert game.advance([BallDrained()], 0.0) == [ServeBall()]
+    assert game.advance([BallDrained()], 0.0) == [SetKickback(True), ServeBall()]
     assert game.ball == 2
 
 
@@ -343,3 +355,67 @@ def test_a_full_game_runs_from_the_first_plunge_to_game_over():
     assert game.ball == RULES.balls
     assert world.balls == []
     assert game.score > 0
+
+
+def test_the_last_hit_opens_the_chest_and_pays_the_bonus():
+    game = launched_game()
+    hits = RULES.chest_hits
+    play(game, *[CHEST] * (hits - 1))
+    assert game.chest_share == pytest.approx((hits - 1) / hits)
+    assert game.score == (hits - 1) * RULES.points[ChestHit]
+    assert PlayCue(Cue.TREASURE) in play(game, CHEST)
+    assert game.chest_share == 1.0
+    assert game.score == hits * RULES.points[ChestHit] + RULES.chest_bonus
+
+
+def test_the_open_chest_counts_no_hits_and_then_closes():
+    game = launched_game()
+    play(game, *[CHEST] * (RULES.chest_hits + 1))
+    game.advance([], RULES.chest_open_time)
+    assert game.chest_share == 0.0
+
+
+def test_all_the_pearls_turn_ball_save_on_again():
+    game = launched_game()
+    game.advance([], RULES.ball_save)
+    assert not game.ball_save_on
+    play(game, PearlsLit())
+    assert game.ball_save_on
+    game.advance([], RULES.pearl_save)
+    assert not game.ball_save_on
+
+
+def test_the_pearls_do_not_shorten_the_ball_save():
+    game = launched_game()
+    play(game, PearlsLit())
+    game.advance([], RULES.ball_save - 0.1)
+    assert game.ball_save_on
+
+
+def test_the_kickback_is_ready_once_for_each_ball():
+    game = Game(RULES)
+    assert SetKickback(True) in game.advance([], 0.0)
+    saved = play(game, BallLaunched(), BallKicked(0.0, 0.0), BallDrained())
+    assert ServeBall() in saved and SetKickback(True) not in saved
+    game.advance([BallLaunched()], RULES.ball_save)
+    lost = play(game, BallDrained())
+    assert ServeBall() in lost and SetKickback(True) in lost
+
+
+def test_a_tilt_turns_the_kickback_off():
+    assert SetKickback(False) in nudge(launched_game(), RULES.nudges_allowed + 1)
+
+
+def test_a_spinner_that_still_turns_after_the_game_scores_nothing():
+    game = launched_game()
+    while not game.over:
+        game.advance([], RULES.ball_save)
+        play(game, BallDrained(), *([] if game.over else [BallLaunched()]))
+    score = game.score
+    play(game, SpinnerTurned())
+    assert game.score == score
+
+
+def test_config_rejects_a_chest_that_needs_no_hits():
+    with pytest.raises(ValueError, match="RulesConfig.chest_hits must be 1 or more, got 0"):
+        dataclasses.replace(RULES, chest_hits=0)

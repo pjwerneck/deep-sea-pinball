@@ -38,3 +38,11 @@ def test_camera_straight_above_shows_no_perspective():
 def test_config_rejects_a_flat_tilt():
     with pytest.raises(ValueError, match="tilt must be above 0"):
         dataclasses.replace(CAMERA, tilt=0.0)
+
+
+@pytest.mark.parametrize("z", [0.0, 30.0])
+@pytest.mark.parametrize("y", [0.0, 500.0, LENGTH])
+def test_plane_y_is_the_reverse_of_project(y, z):
+    camera = Camera(CAMERA)
+    _, screen_y = camera.project(100.0, y, z)
+    assert camera.plane_y(screen_y, z) == pytest.approx(y)

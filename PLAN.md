@@ -10,7 +10,7 @@ The name, art, sounds and layout are our own.
 |---|---|
 | Theme | Deep-sea salvage |
 | Physics | Custom solver, fixed 1 ms step |
-| View | Tilted perspective, drawn with vector shapes |
+| View | Tilted perspective. Code makes all the art at startup |
 | Runtime dependency | `pygame-ce` |
 | Development dependency | `pytest` |
 | Tooling | Python 3.12, managed with `uv` |
@@ -55,7 +55,13 @@ After the galleon, the player gets a surfacing bonus and starts again in Sunligh
 - A game has three balls.
 - A drained ball does not change the zone or the mission progress. The next ball starts with a full tank.
 - Ball save is active for the first 10 seconds of each ball.
+- The harpoon in the left outlane shoots a lost ball back into play. It works once per ball, and not after a tilt.
 - In multiball, the ball ends when the last ball drains.
+
+### Pearls and treasure
+
+- Any three hits on the pearls turn ball save on for 8 seconds. A hit on a lit pearl lights a dark one, because the player cannot aim at one pearl.
+- Each hit opens the treasure chest a little. The sixth hit pays the treasure bonus. The chest stays open for 3 seconds, then it closes and starts again.
 
 ### Controls
 
@@ -81,10 +87,14 @@ The playfield is 514 x 1067 mm, the size of a standard real table. The origin is
 | Capture hole | Diving bell | (150, 800) | Start and finish missions |
 | Orbit | Current loop | entry (40, 700) | Mission shot |
 | Ramp | Air hose | entry (370, 600) | Oxygen. Returns to the left inlane |
+| Spinner | Propeller | across the left lane, y = 775 | Points for each turn, so a fast shot is worth more |
+| 3 standing targets | Pearls | right wall, (464, 388-512) | Ball save |
+| Kickback | Harpoon | left outlane, (21, 230) | Saves one ball |
+| Bash toy | Treasure chest | (290, 650) | Treasure bonus |
 | Plunger lane | Launch tube | x = 474-514 | Feeds the top of the orbit |
 | One-way gate | - | top of the plunger lane | Lets the ball out of the lane, but not back in |
 
-Base points: slingshot 10, bumper 100, crate 500, orbit 1,000, ramp 2,000, all crates 5,000, mission 25,000. The zone multiplier applies to all of them.
+Base points: slingshot 10, spinner turn 50, bumper 100, chest 250, crate 500, pearl 500, orbit 1,000, ramp 2,000, all crates 5,000, treasure 10,000, mission 25,000. The zone multiplier applies to all of them.
 
 ## Architecture
 
@@ -95,8 +105,14 @@ src/pinball/
   table.py       layout data in mm
   rules.py       score, oxygen, zones, missions
   projection.py  table (x, y, height) to screen pixels
-  render.py      all drawing
-  effects.py     bubbles and table shake
+  mesh.py        shaded solids, kept as sprites
+  canvas.py      flat artwork, and the way to lay it on the table
+  playfield.py   the painted floor of each zone
+  parts.py       sprites of the table parts
+  display.py     dot-matrix display and its font
+  panel.py       title, messages, oxygen, depth and best scores
+  render.py      puts each frame together
+  effects.py     particles, flashes, fades and table shake
   sound.py       generated sounds for events and cues
   highscores.py  top-five score file
 tests/
@@ -121,10 +137,12 @@ tests/
 
 - Physics stays flat. Only `projection.py` knows about the camera, which is a pinhole camera above the player's end of the table.
 - The window is 1280 x 960: the table on the left, and a panel with score, depth, oxygen and messages on the right.
-- The playfield floor is drawn once per zone and reused. Parts with height are drawn from far to near, with the balls sorted among them.
-- The ramp is drawn above table-level balls and below ramp-level balls.
+- All the artwork is made at startup, in about 2 seconds. A frame only puts sprites together.
+- The playfield is painted as seen from straight above. Then each row is scaled to its width on the screen, which gives the perspective.
+- Each zone has its own picture of the floor and the fixed parts. A part is drawn again over a ball that is behind it.
+- The hose has a back and a front. A ball on the ramp level is drawn between them.
 - Each ball has a shadow on the floor to show its height.
-- Midnight darkness is a dark overlay with light circles cut out around the ball and the lit lamps.
+- Midnight darkness is a light map that is multiplied with the table. The balls, the lit lamps and the flashes add light to it.
 
 ## Milestones
 
