@@ -99,6 +99,8 @@ Base points: slingshot 10, spinner turn 50, bumper 100, chest 250, crate 500, pe
 ## Architecture
 
 ```
+setup.sh         installs uv, Python and the packages
+play.sh          starts the game
 src/pinball/
   __main__.py    window, main loop, input
   physics.py     ball, shapes, flippers, World.step()
